@@ -26,6 +26,7 @@ import { FinancialAnalysisView } from './components/FinancialAnalysisView';
 import { MonthlyReportsView } from './components/MonthlyReportsView';
 import { RideManagementView } from './components/RideManagementView';
 import { createDataProvider, validateWorkbookData } from './services/dataProvider';
+import { deactivateLiveDataMode, fetchPublicLiveWorkbook } from './services/sheetsClient';
 import {
   AutomationWorkflow,
   DataSourceMetadata,
@@ -126,6 +127,38 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [oauthNotice, setOauthNotice] = useState<{
+    type: 'connected' | 'error';
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sectionParam = params.get('section');
+    const oauthParam = params.get('oauth');
+    const msgParam = params.get('message');
+
+    if (sectionParam === 'data') {
+      setActiveSection('data');
+    }
+    if (oauthParam === 'connected') {
+      setActiveSection('data');
+      setOauthNotice({
+        type: 'connected',
+        message:
+          'Google Sheets read-only access authorized and persisted securely on the server. You will not be asked to sign in again unless access is revoked.',
+      });
+    } else if (oauthParam === 'error') {
+      setActiveSection('data');
+      setOauthNotice({
+        type: 'error',
+        message: msgParam || 'Google Sheets authorization did not complete.',
+      });
+    }
+    if (sectionParam || oauthParam || msgParam) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -134,28 +167,68 @@ export default function App() {
         setLoading(true);
         const provider = createDataProvider();
         const meta = provider.getSourceMetadata();
-        const [wb, auto] = await Promise.all([
+        const [wb, auto, liveResp] = await Promise.all([
           provider.fetchWorkbook(),
           provider.fetchAutomations(),
+          fetchPublicLiveWorkbook().catch(() => null),
         ]);
         if (!active) return;
-        const validation = validateWorkbookData(wb);
-        setMetadata(meta);
-        setWorkbook(wb);
+
         setAutomations(auto);
         setHasLocalEdits(false);
-        setSyncHistory([
-          {
-            id: 'SYNC-INIT',
-            timestamp: nowLabel(),
-            source: meta.sourceName,
-            mode: meta.dataMode,
-            action: 'Initial Load',
-            status:
-              validation.totalIssues === 0 ? 'Succeeded (Local)' : 'Validation Warning',
-            summary: `Loaded ${wb.rides.length} rides, ${wb.expenses.length} expenses, ${wb.feedback.length} feedback records (${validation.totalIssues} validation issues).`,
-          },
-        ]);
+
+        if (liveResp?.isLiveActive && liveResp.syncResult) {
+          const { workbook: liveWb, reconciliation, validation } = liveResp.syncResult;
+          setWorkbook(liveWb);
+          setMetadata({
+            ...meta,
+            sourceName: reconciliation.spreadsheetTitle || 'Google Sheets Workbook',
+            sourceType: 'google_sheets',
+            dataMode: 'Live Data Mode',
+            isLiveConnected: true,
+            isDemonstrationData: false,
+            spreadsheetId: reconciliation.spreadsheetId,
+            lastSyncedAt: liveResp.lastSyncedAt || reconciliation.syncedAt,
+            usesBookingDateAsPeriod: reconciliation.usesBookingDateAsPeriod,
+            periodLabel: `${reconciliation.counts.rides} Rides · ${reconciliation.counts.expenses} Expenses · ${reconciliation.counts.feedback} Feedback`,
+            disclaimer: `Live Google Sheets dataset synced from "${reconciliation.spreadsheetTitle}" (${reconciliation.spreadsheetId}) on ${
+              liveResp.lastSyncedAt || reconciliation.syncedAt
+            }. Figures reflect unaudited operating totals calculated from the active synced workbook.`,
+            externalWorkbookReference: {
+              ...meta.externalWorkbookReference,
+              workbookName: reconciliation.spreadsheetTitle,
+              connectionStatus: 'Connected',
+            },
+          });
+          setSyncHistory([
+            {
+              id: 'SYNC-INIT-LIVE',
+              timestamp: nowLabel(),
+              source: reconciliation.spreadsheetTitle,
+              mode: 'Live Data Mode',
+              action: 'Server-Managed Live Load',
+              status:
+                validation.errorCount === 0 ? 'Succeeded (Live)' : 'Validation Warning',
+              summary: `Loaded persistent live dataset (${reconciliation.counts.rides} rides, ${reconciliation.counts.expenses} expenses, ${reconciliation.counts.feedback} feedback) automatically via server-side Google OAuth.`,
+            },
+          ]);
+        } else {
+          const validation = validateWorkbookData(wb);
+          setMetadata(meta);
+          setWorkbook(wb);
+          setSyncHistory([
+            {
+              id: 'SYNC-INIT',
+              timestamp: nowLabel(),
+              source: meta.sourceName,
+              mode: meta.dataMode,
+              action: 'Initial Load',
+              status:
+                validation.totalIssues === 0 ? 'Succeeded (Local)' : 'Validation Warning',
+              summary: `Loaded ${wb.rides.length} rides, ${wb.expenses.length} expenses, ${wb.feedback.length} feedback records (${validation.totalIssues} validation issues).`,
+            },
+          ]);
+        }
         setError(null);
       } catch (err) {
         if (!active) return;
@@ -283,6 +356,9 @@ export default function App() {
   };
 
   const handleResetToDemo = async () => {
+    if (metadata?.isLiveConnected) {
+      await deactivateLiveDataMode().catch(() => {});
+    }
     const provider = createDataProvider();
     const meta = provider.getSourceMetadata();
     const wb = await provider.fetchWorkbook();
@@ -677,6 +753,8 @@ export default function App() {
                     metadata={metadata}
                     syncHistory={syncHistory}
                     hasLocalEdits={hasLocalEdits}
+                    oauthNotice={oauthNotice}
+                    onDismissOAuthNotice={() => setOauthNotice(null)}
                     onImportWorkbook={handleImportWorkbook}
                     onResetToDemo={handleResetToDemo}
                     onManualRefresh={handleManualRefresh}

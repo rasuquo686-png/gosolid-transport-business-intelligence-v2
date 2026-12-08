@@ -219,7 +219,10 @@ export interface SyncHistoryEntry {
     | 'Ride Status Edit'
     | 'Google Sheets Connection Test'
     | 'Google Sheets Config Saved'
-    | 'Google Sheets Sync';
+    | 'Google Sheets Sync'
+    | 'Server-Managed Live Load'
+    | 'Google OAuth Connected'
+    | 'Google OAuth Disconnected';
   status:
     | 'Succeeded (Local)'
     | 'Succeeded (Live)'

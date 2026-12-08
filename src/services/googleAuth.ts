@@ -9,73 +9,46 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-export const GOOGLE_SHEETS_SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets.readonly',
-] as const;
-
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
-const provider = new GoogleAuthProvider();
-for (const scope of GOOGLE_SHEETS_SCOPES) {
-  provider.addScope(scope);
-}
-provider.setCustomParameters({
+// Identity-only Google provider used solely to verify the authorized GoSolid business owner.
+// Google Sheets read-only OAuth tokens are never requested or stored in browser memory.
+const ownerProvider = new GoogleAuthProvider();
+ownerProvider.setCustomParameters({
   prompt: 'select_account',
 });
 
-let isSigningIn = false;
-// Access token is cached strictly in memory (never localStorage or sessionStorage).
-let cachedAccessToken: string | null = null;
-
-export interface GoogleAuthSession {
+export interface OwnerAuthSession {
   user: User;
-  accessToken: string;
+  idToken: string;
 }
 
-export function initGoogleAuth(
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthCleared?: (user: User | null) => void
-): () => void {
+export function initOwnerAuth(onUserChanged: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, (user) => {
-    if (user && cachedAccessToken) {
-      onAuthSuccess?.(user, cachedAccessToken);
-    } else if (!isSigningIn) {
-      cachedAccessToken = null;
-      onAuthCleared?.(user);
-    }
+    onUserChanged(user);
   });
 }
 
-export async function signInWithGoogleSheets(): Promise<GoogleAuthSession> {
-  isSigningIn = true;
+export async function signInOwnerWithGoogle(): Promise<OwnerAuthSession> {
+  const result = await signInWithPopup(auth, ownerProvider);
+  const idToken = await result.user.getIdToken(true);
+  return {
+    user: result.user,
+    idToken,
+  };
+}
+
+export async function getOwnerIdToken(forceRefresh = false): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
   try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error(
-        'Google sign-in completed, but no Google Sheets access token was returned. Please grant Google Sheets permission and try again.'
-      );
-    }
-    cachedAccessToken = credential.accessToken;
-    return {
-      user: result.user,
-      accessToken: cachedAccessToken,
-    };
-  } finally {
-    isSigningIn = false;
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
   }
 }
 
-export function getGoogleAccessToken(): string | null {
-  return cachedAccessToken;
-}
-
-export function clearGoogleAccessToken(): void {
-  cachedAccessToken = null;
-}
-
-export async function signOutGoogleSheets(): Promise<void> {
-  cachedAccessToken = null;
+export async function signOutOwner(): Promise<void> {
   await signOut(auth);
 }
