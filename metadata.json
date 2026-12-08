@@ -1,0 +1,6 @@
+{
+  "name": "GoSolid Transport — Business Intelligence & Automation Platform",
+  "description": "Executive business intelligence, customer experience, financial analysis, and automation demonstration platform for GoSolid Transport in Maryland.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
