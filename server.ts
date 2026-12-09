@@ -3,11 +3,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'node:path';
 import type { ApiRequest, ApiResponse } from './lib/http.ts';
-import authSessionHandler from './api/auth/session.ts';
 import healthHandler from './api/health.ts';
-import oauthGoogleCallbackHandler from './api/oauth/google/callback.ts';
-import oauthGoogleDisconnectHandler from './api/oauth/google/disconnect.ts';
-import oauthGoogleStartHandler from './api/oauth/google/start.ts';
 import sheetsConfigHandler from './api/sheets/config.ts';
 import sheetsLiveHandler from './api/sheets/live.ts';
 import sheetsStatusHandler from './api/sheets/status.ts';
@@ -28,10 +24,6 @@ export async function createAppServer() {
   app.use(express.json({ limit: '2mb' }));
 
   app.all('/api/health', wrapHandler(healthHandler));
-  app.all('/api/auth/session', wrapHandler(authSessionHandler));
-  app.all('/api/oauth/google/start', wrapHandler(oauthGoogleStartHandler));
-  app.all('/api/oauth/google/callback', wrapHandler(oauthGoogleCallbackHandler));
-  app.all('/api/oauth/google/disconnect', wrapHandler(oauthGoogleDisconnectHandler));
   app.all('/api/sheets/status', wrapHandler(sheetsStatusHandler));
   app.all('/api/sheets/config', wrapHandler(sheetsConfigHandler));
   app.all('/api/sheets/test', wrapHandler(sheetsTestHandler));

@@ -1,34 +1,32 @@
-import { getAuthenticatedAdmin, requireAdminAccess } from '../../lib/adminAuth.ts';
 import { SheetsHttpError, syncSpreadsheetServer } from '../../lib/googleSheetsServer.ts';
 import {
   getQueryParam,
   readJsonBody,
   sendJson,
+  verifySameOriginMutation,
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http.ts';
 import {
-  getPersistedLiveState,
-  getPersistedOAuthRecord,
-  getPersistedSheetsConfig,
-  savePersistedLiveState,
-  savePersistedSheetsConfig,
-} from '../../lib/redisStore.ts';
+  getSavedSheetsConfig,
+  getServerLiveState,
+  saveServerLiveState,
+  saveSheetsConfigServer,
+} from '../../lib/sheetsConfigStore.ts';
 import type {
   GoogleSheetsColumnMapping,
   GoogleSheetsTabSelection,
 } from '../../src/types/transport.ts';
 
-const LIVE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const MIN_PUBLIC_FORCE_REFRESH_MS = 30 * 1000;
+const LIVE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MIN_FORCE_REFRESH_MS = 30 * 1000;
 
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   const method = (req.method || 'GET').toUpperCase();
 
-  // Public dashboard viewers call GET /api/sheets/live without signing in to Google.
   if (method === 'GET') {
     try {
-      const liveState = await getPersistedLiveState();
+      const liveState = getServerLiveState();
       if (!liveState.isLiveActive) {
         sendJson(res, 200, {
           isLiveActive: false,
@@ -43,16 +41,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         ? now - liveState.lastRefreshEpochMs
         : Number.MAX_SAFE_INTEGER;
       const hasCached = Boolean(liveState.cachedSync);
-      const admin = await getAuthenticatedAdmin(req);
 
       const shouldRefresh =
         !hasCached ||
         cacheAge > LIVE_CACHE_TTL_MS ||
-        (forceRefresh && (Boolean(admin) || cacheAge > MIN_PUBLIC_FORCE_REFRESH_MS));
+        (forceRefresh && cacheAge > MIN_FORCE_REFRESH_MS);
 
       if (shouldRefresh) {
         try {
-          const cfg = await getPersistedSheetsConfig();
+          const cfg = await getSavedSheetsConfig();
           const targetId = cfg.spreadsheetId || cfg.spreadsheetInput || liveState.spreadsheetId || '';
           if (targetId) {
             const freshSync = await syncSpreadsheetServer({
@@ -70,22 +67,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
               lastRefreshEpochMs: now,
               cachedSync: freshSync,
             };
-            await savePersistedLiveState(updatedState).catch(() => {});
+            saveServerLiveState(updatedState);
             sendJson(res, 200, {
               isLiveActive: true,
               mode: 'Live Data Mode',
               syncResult: freshSync,
               lastSyncedAt: updatedState.lastSyncedAt,
-              needsReauth: false,
             });
             return;
           }
         } catch (err) {
-          const oauthRec = await getPersistedOAuthRecord().catch(() => null);
-          const needsReauth =
-            (err instanceof SheetsHttpError && Boolean(err.needsReauth)) ||
-            oauthRec?.status === 'reauth_required';
-
           if (hasCached && liveState.cachedSync) {
             sendJson(res, 200, {
               isLiveActive: true,
@@ -93,7 +84,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
               syncResult: liveState.cachedSync,
               lastSyncedAt: liveState.lastSyncedAt,
               stale: true,
-              needsReauth,
             });
             return;
           }
@@ -101,7 +91,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
           sendJson(res, 200, {
             isLiveActive: false,
             mode: 'Demo Mode',
-            needsReauth,
             liveLoadError:
               err instanceof Error
                 ? err.message
@@ -111,13 +100,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         }
       }
 
-      const oauthRec = await getPersistedOAuthRecord().catch(() => null);
       sendJson(res, 200, {
         isLiveActive: true,
         mode: 'Live Data Mode',
         syncResult: liveState.cachedSync,
         lastSyncedAt: liveState.lastSyncedAt,
-        needsReauth: oauthRec?.status === 'reauth_required',
       });
     } catch (err) {
       sendJson(res, 200, {
@@ -129,10 +116,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  // Only authorized owner/admin can activate or deactivate Live Data Mode.
   if (method === 'POST') {
-    const admin = await requireAdminAccess(req, res);
-    if (!admin) return;
+    const originCheck = verifySameOriginMutation(req);
+    if (!originCheck.ok) {
+      sendJson(res, 403, { error: originCheck.reason || 'Forbidden request origin.' });
+      return;
+    }
 
     try {
       const body = await readJsonBody<{
@@ -144,7 +133,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       }>(req);
 
       if (body?.action === 'deactivate') {
-        await savePersistedLiveState({ isLiveActive: false });
+        saveServerLiveState({ isLiveActive: false });
         sendJson(res, 200, {
           isLiveActive: false,
           mode: 'Demo Mode',
@@ -157,7 +146,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         return;
       }
 
-      const savedCfg = await getPersistedSheetsConfig().catch(() => null);
+      const savedCfg = await getSavedSheetsConfig().catch(() => null);
       const spreadsheetInput = String(
         body.spreadsheetInput || savedCfg?.spreadsheetInput || savedCfg?.spreadsheetId || ''
       );
@@ -191,8 +180,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         return;
       }
 
-      // Persist the active config alongside Live Data Mode state so public viewers stay synced cleanly.
-      const updatedCfg = await savePersistedSheetsConfig({
+      const updatedCfg = await saveSheetsConfigServer({
         spreadsheetInput,
         spreadsheetId: syncResult.reconciliation.spreadsheetId,
         spreadsheetTitle: syncResult.reconciliation.spreadsheetTitle,
@@ -206,10 +194,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         timeStyle: 'short',
       });
 
-      await savePersistedLiveState({
+      saveServerLiveState({
         isLiveActive: true,
         activatedAt: nowLabel,
-        activatedBy: admin.email,
         spreadsheetId: syncResult.reconciliation.spreadsheetId,
         spreadsheetTitle: syncResult.reconciliation.spreadsheetTitle,
         lastSyncedAt: syncResult.reconciliation.syncedAt,
@@ -226,10 +213,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       });
     } catch (err) {
       if (err instanceof SheetsHttpError) {
-        sendJson(res, err.status, {
-          error: err.message,
-          needsReauth: Boolean(err.needsReauth),
-        });
+        sendJson(res, err.status, { error: err.message });
         return;
       }
       sendJson(res, 500, {

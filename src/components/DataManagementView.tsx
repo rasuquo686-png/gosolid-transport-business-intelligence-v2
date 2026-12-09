@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Cloud,
+  Copy,
   Database,
   Download,
   FileSpreadsheet,
   KeyRound,
   Link2,
   Loader2,
-  LogOut,
   RefreshCw,
   RotateCcw,
   Save,
@@ -18,18 +19,13 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
 import { parseImportedWorkbookJson, validateWorkbookData } from '../services/dataProvider';
-import { initOwnerAuth, signInOwnerWithGoogle, signOutOwner } from '../services/googleAuth';
 import {
   SheetsApiError,
   activateLiveDataMode,
-  createAdminSession,
-  deleteAdminSession,
-  disconnectGoogleSheetsOAuth,
   fetchSheetsStatus,
+  loadLocalSavedSheetsConfig,
   saveSheetsConfig,
-  startGoogleSheetsOAuth,
   syncSheetsWorkbook,
   testSheetsConnection,
   type SheetsConnectionStatus,
@@ -57,8 +53,6 @@ interface DataManagementViewProps {
   metadata: DataSourceMetadata;
   syncHistory: SyncHistoryEntry[];
   hasLocalEdits: boolean;
-  oauthNotice?: { type: 'connected' | 'error'; message: string } | null;
-  onDismissOAuthNotice?: () => void;
   onImportWorkbook: (newWorkbook: WorkbookDataset, fileName: string, report: ValidationReport) => void;
   onResetToDemo: () => void;
   onManualRefresh: (report: ValidationReport) => void;
@@ -177,8 +171,6 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   metadata,
   syncHistory,
   hasLocalEdits,
-  oauthNotice,
-  onDismissOAuthNotice,
   onImportWorkbook,
   onResetToDemo,
   onManualRefresh,
@@ -196,17 +188,14 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     report: ValidationReport;
   } | null>(null);
 
-  // Owner identity + server-side Google Sheets OAuth status (no Sheets OAuth tokens in browser)
-  const [ownerUser, setOwnerUser] = useState<User | null>(null);
+  // Server-side Google Cloud service account status (no credentials in browser)
   const [sheetsStatus, setSheetsStatus] = useState<SheetsConnectionStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
-  const [authLoading, setAuthLoading] = useState(false);
-  const [oauthStarting, setOauthStarting] = useState(false);
-  const [pendingOAuthUrl, setPendingOAuthUrl] = useState<string | null>(null);
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   // Google Sheets configuration & discovery state
   const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsSavedConfig>(() =>
-    createDefaultSheetsConfig()
+    loadLocalSavedSheetsConfig() || createDefaultSheetsConfig()
   );
   const [configLoaded, setConfigLoaded] = useState(false);
   const [discoveredTabs, setDiscoveredTabs] = useState<GoogleSheetsDiscoveredTab[]>([]);
@@ -226,7 +215,12 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     try {
       const status = await fetchSheetsStatus();
       setSheetsStatus(status);
-      if (status.savedConfig) {
+      const localCfg = loadLocalSavedSheetsConfig();
+      if (status.savedConfig?.spreadsheetId || status.savedConfig?.spreadsheetInput) {
+        setSheetsConfig(status.savedConfig);
+      } else if (localCfg?.spreadsheetId || localCfg?.spreadsheetInput) {
+        setSheetsConfig(localCfg);
+      } else if (status.savedConfig) {
         setSheetsConfig(status.savedConfig);
       }
       setConfigLoaded(true);
@@ -238,31 +232,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   };
 
   useEffect(() => {
-    const unsubscribe = initOwnerAuth((user) => {
-      setOwnerUser(user);
-      void refreshServerStatus();
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
     void refreshServerStatus();
   }, []);
 
-  useEffect(() => {
-    if (!oauthNotice) return;
-    if (oauthNotice.type === 'connected') {
-      setSheetsStatusMsg(oauthNotice.message);
-      setSheetsError(null);
-      void refreshServerStatus();
-    } else {
-      setSheetsError(oauthNotice.message);
-    }
-  }, [oauthNotice]);
-
-  const isAdmin = Boolean(sheetsStatus?.isAdmin);
-  const googleConnected = Boolean(sheetsStatus?.googleConnected);
-  const needsReauth = Boolean(sheetsStatus?.needsReauth);
+  const serviceAccountConfigured = Boolean(sheetsStatus?.serviceAccountConfigured);
   const envDiag = sheetsStatus?.envDiagnostics;
 
   const validationReport = useMemo(() => validateWorkbookData(workbook), [workbook]);
@@ -292,108 +265,21 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     return counts;
   }, [stagedZeroFareRides]);
 
-  const handleOwnerSignIn = async () => {
-    setAuthLoading(true);
-    setSheetsError(null);
-    setSheetsStatusMsg(null);
-    onDismissOAuthNotice?.();
+  const handleCopyServiceEmail = async () => {
+    const email = sheetsStatus?.serviceAccountEmail;
+    if (!email) return;
     try {
-      const session = await signInOwnerWithGoogle();
-      setOwnerUser(session.user);
-      const adminSession = await createAdminSession(session.idToken);
-      await refreshServerStatus();
-      setSheetsStatusMsg(
-        `Signed in as authorized GoSolid owner (${adminSession.email || session.user.email || 'Admin'}).`
-      );
-    } catch (err) {
-      await signOutOwner().catch(() => {});
-      setOwnerUser(null);
-      setSheetsError(
-        err instanceof Error ? err.message : 'Owner authentication failed or was cancelled.'
-      );
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleOwnerSignOut = async () => {
-    setAuthLoading(true);
-    setSheetsError(null);
-    setPendingOAuthUrl(null);
-    onDismissOAuthNotice?.();
-    try {
-      await deleteAdminSession().catch(() => {});
-      await signOutOwner();
-      setOwnerUser(null);
-      setStagedSync(null);
-      await refreshServerStatus();
-      setSheetsStatusMsg('Signed out of owner management session.');
-    } catch (err) {
-      setSheetsError(err instanceof Error ? err.message : 'Failed to sign out.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleAuthorizeGoogleSheetsOnce = async () => {
-    setOauthStarting(true);
-    setSheetsError(null);
-    setSheetsStatusMsg(null);
-    setPendingOAuthUrl(null);
-    onDismissOAuthNotice?.();
-    try {
-      const authUrl = await startGoogleSheetsOAuth();
-      if (window.top === window.self) {
-        window.location.assign(authUrl);
-      } else {
-        setPendingOAuthUrl(authUrl);
-        setSheetsStatusMsg(
-          'Click "Continue to Google Consent" below to authorize Google Sheets in a top-level tab, then refresh status once redirected.'
-        );
-      }
-    } catch (err) {
-      setSheetsError(
-        err instanceof Error ? err.message : 'Unable to start server-side Google OAuth flow.'
-      );
-    } finally {
-      setOauthStarting(false);
-    }
-  };
-
-  const handleDisconnectGoogleSheets = async () => {
-    setOauthStarting(true);
-    setSheetsError(null);
-    setSheetsStatusMsg(null);
-    setPendingOAuthUrl(null);
-    try {
-      await disconnectGoogleSheetsOAuth();
-      setStagedSync(null);
-      await refreshServerStatus();
-      if (metadata.isLiveConnected) {
-        onResetToDemo();
-      }
-      setSheetsStatusMsg(
-        'Disconnected Google Sheets and removed the persisted server refresh token.'
-      );
-      onRecordSyncEvent({
-        source: sheetsConfig.spreadsheetTitle || 'Google Sheets',
-        mode: 'Demo Mode',
-        action: 'Google OAuth Disconnected',
-        status: 'Succeeded (Local)',
-        summary: 'Revoked and deleted stored server-side Google Sheets refresh token.',
-      });
-    } catch (err) {
-      setSheetsError(
-        err instanceof Error ? err.message : 'Failed to disconnect Google Sheets authorization.'
-      );
-    } finally {
-      setOauthStarting(false);
+      await navigator.clipboard.writeText(email);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    } catch {
+      // fallback silently if clipboard permission unavailable
     }
   };
 
   const handleServerError = (err: unknown): string => {
-    if (err instanceof SheetsApiError && err.needsReauth) {
-      void refreshServerStatus();
+    if (err instanceof SheetsApiError) {
+      return err.message;
     }
     return err instanceof Error ? err.message : 'Google Sheets request failed.';
   };
@@ -402,8 +288,10 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     setSheetsError(null);
     setSheetsStatusMsg(null);
 
-    if (!googleConnected) {
-      setSheetsError('Authorize your GoSolid Google account once first to enable read-only access.');
+    if (!serviceAccountConfigured) {
+      setSheetsError(
+        'Google Cloud service account credentials are not configured on the server yet.'
+      );
       return;
     }
     if (!parsedSpreadsheetId) {
@@ -430,14 +318,14 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         columnMappings: resp.suggestedMappings,
       }));
       setSheetsStatusMsg(
-        `Connected to "${resp.spreadsheetTitle}" (${resp.tabs.length} worksheet tabs discovered) using persistent server authorization. Tabs and column headers have been auto-matched below.`
+        `Connected to "${resp.spreadsheetTitle}" (${resp.tabs.length} worksheet tabs discovered) via Google Cloud service account. Tabs and column headers have been auto-matched below.`
       );
       onRecordSyncEvent({
         source: resp.spreadsheetTitle,
         mode: metadata.dataMode,
         action: 'Google Sheets Connection Test',
         status: 'Succeeded (Live)',
-        summary: `Verified read access to "${resp.spreadsheetTitle}" (${resp.spreadsheetId}) with ${resp.tabs.length} worksheet tab(s).`,
+        summary: `Verified read-only service account access to "${resp.spreadsheetTitle}" (${resp.spreadsheetId}) with ${resp.tabs.length} worksheet tab(s).`,
       });
     } catch (err) {
       const msg = handleServerError(err);
@@ -472,7 +360,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         mode: metadata.dataMode,
         action: 'Google Sheets Config Saved',
         status: 'Succeeded (Local)',
-        summary: `Saved spreadsheet ID (${saved.spreadsheetId || 'unset'}), worksheet tab selections, and column mappings to persistent server config.`,
+        summary: `Saved spreadsheet ID (${saved.spreadsheetId || 'unset'}), worksheet tab selections, and column mappings.`,
       });
     } catch (err) {
       setSheetsError(err instanceof Error ? err.message : 'Unable to save configuration.');
@@ -485,9 +373,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
     setSheetsError(null);
     setSheetsStatusMsg(null);
 
-    if (!googleConnected) {
+    if (!serviceAccountConfigured) {
       setSheetsError(
-        'Business Google account authorization is required or needs renewal before syncing.'
+        'Google Cloud service account credentials must be configured in Vercel environment variables before syncing.'
       );
       return;
     }
@@ -694,9 +582,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </h2>
           </div>
           <p className="text-xs text-neutral-300 leading-relaxed max-w-3xl">
-            {metadata.disclaimer} Google Sheets OAuth refresh tokens are encrypted at rest on the
-            server in Upstash Redis and automatically refreshed server-side; client secrets and
-            OAuth tokens are never exposed to the browser.
+            {metadata.disclaimer} Google Sheets retrieval runs exclusively on the server using a
+            read-only Google Cloud service account; private keys are kept in Vercel environment
+            variables, and public dashboard visitors never need to sign in to Google.
           </p>
         </div>
 
@@ -710,7 +598,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             Run Validation Check
           </button>
 
-          {isAdmin && (hasLocalEdits || metadata.sourceType !== 'demonstration_workbook') && (
+          {(hasLocalEdits || metadata.sourceType !== 'demonstration_workbook') && (
             <button
               type="button"
               onClick={onResetToDemo}
@@ -733,8 +621,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 Google Sheets Live Integration
               </h3>
               <p className="text-xs text-neutral-300">
-                One-time owner Google OAuth (<code>spreadsheets.readonly</code>), encrypted Upstash
-                Redis refresh token persistence, and server-managed live data delivery
+                Server-side Google Cloud service account (<code>spreadsheets.readonly</code>) ·
+                Public visitors never need Google sign-in
               </p>
             </div>
           </div>
@@ -744,20 +632,18 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
               className={`font-semibold ${
                 metadata.isLiveConnected
                   ? 'text-[#15803D]'
-                  : googleConnected
+                  : serviceAccountConfigured
                   ? 'text-[#E2BE4E]'
-                  : needsReauth
-                  ? 'text-[#B91C1C]'
-                  : 'text-neutral-300'
+                  : 'text-[#B91C1C]'
               }`}
             >
-              {metadata.isLiveConnected
+              {statusLoading
+                ? 'Status: Checking...'
+                : metadata.isLiveConnected
                 ? 'Status: Live Mode Active'
-                : googleConnected
-                ? 'Status: Google Authorized (Demo Mode Active)'
-                : needsReauth
-                ? 'Status: Re-Authorization Required'
-                : 'Status: Not Connected'}
+                : serviceAccountConfigured
+                ? 'Status: Service Account Ready (Demo Mode Active)'
+                : 'Status: Service Account Env Vars Missing'}
             </span>
             {metadata.lastSyncedAt && (
               <span className="text-neutral-400">· Last sync: {metadata.lastSyncedAt}</span>
@@ -766,387 +652,229 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
         </div>
 
         <div className="p-6 space-y-6">
-          {/* Owner / Admin Gate */}
-          {!statusLoading && !isAdmin && (
-            <div className="bg-[#F7F6F2] border border-neutral-200 rounded-md p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="space-y-1.5">
+          {envDiag && envDiag.jsonConfigured && !envDiag.jsonValid && envDiag.jsonError && (
+            <div className="border border-[#B91C1C]/40 bg-[#B91C1C]/5 text-[#111113] rounded-md p-4 text-xs space-y-1.5">
+              <div className="font-semibold flex items-center gap-1.5 text-[#B91C1C]">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                Invalid GOOGLE_SERVICE_ACCOUNT_JSON Format
+              </div>
+              <p className="text-neutral-700 leading-relaxed">{envDiag.jsonError}</p>
+            </div>
+          )}
+
+          {envDiag && envDiag.missingEnvVars.length > 0 && (
+            <div className="border border-[#9A7209]/40 bg-[#C9A227]/10 text-[#111113] rounded-md p-4 text-xs space-y-1.5">
+              <div className="font-semibold flex items-center gap-1.5 text-[#9A7209]">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                Missing Server / Vercel Environment Variables ({envDiag.missingEnvVars.length})
+              </div>
+              <p className="text-neutral-700 leading-relaxed">
+                Set <code>GOOGLE_SERVICE_ACCOUNT_JSON</code> (the downloaded Google Cloud service
+                account JSON key) — or alternatively set both{' '}
+                <code>GOOGLE_SERVICE_ACCOUNT_EMAIL</code> and{' '}
+                <code>GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY</code> — in Vercel Environment Variables
+                (never prefix with <code>VITE_</code>):
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-1 font-mono-tabular text-[11px]">
+                {envDiag.missingEnvVars.map((envName) => (
+                  <span
+                    key={envName}
+                    className="px-2 py-0.5 bg-white border border-neutral-300 rounded text-[#B91C1C] font-semibold"
+                  >
+                    {envName}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Step 1: Server-Side Service Account Status + Step 2: Workbook URL/ID & Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5 bg-[#F7F6F2] border border-neutral-200 rounded-md p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[#111113] flex items-center gap-1.5">
                   <KeyRound className="w-3.5 h-3.5 text-[#9A7209]" />
-                  Owner / Administrator Connection Management
+                  1. Server-Side Service Account
                 </div>
-                <p className="text-xs text-neutral-600 leading-relaxed max-w-2xl">
-                  Public dashboard viewers never need to sign in to Google. Only the authorized
-                  GoSolid Transport business owner can connect Google Sheets, edit column
-                  mappings, sync workbooks, or activate Live Data Mode.
-                </p>
-                <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono-tabular text-neutral-600 pt-1">
-                  <span>
-                    Server Persistence:{' '}
-                    <strong className="text-[#111113]">
-                      {sheetsStatus?.persistenceConfigured ? 'Configured (Upstash Redis)' : 'Not Configured'}
-                    </strong>
-                  </span>
-                  <span>·</span>
-                  <span>
-                    Google Sheets OAuth:{' '}
-                    <strong className="text-[#111113]">
-                      {googleConnected
-                        ? 'Authorized'
-                        : needsReauth
-                        ? 'Re-Authorization Needed'
-                        : 'Not Connected'}
-                    </strong>
-                  </span>
-                  {sheetsStatus && !sheetsStatus.adminConfigured && (
-                    <>
-                      <span>·</span>
-                      <span className="text-[#B91C1C] font-semibold">
-                        ADMIN_OWNER_EMAIL env var missing on server
+                <span
+                  className={`text-[11px] font-semibold ${
+                    serviceAccountConfigured ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                  }`}
+                >
+                  {serviceAccountConfigured ? 'Configured' : 'Not Configured'}
+                </span>
+              </div>
+
+              {serviceAccountConfigured ? (
+                <div className="space-y-2.5">
+                  <div className="bg-white border border-[#15803D]/30 rounded p-3 text-xs space-y-1.5">
+                    <div className="font-semibold text-[#111113] flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
+                      Read-Only Service Account Active
+                    </div>
+                    <div className="flex items-center justify-between gap-2 bg-[#F7F6F2] border border-neutral-200 rounded px-2.5 py-1.5">
+                      <span className="text-[11px] font-mono-tabular text-neutral-800 truncate">
+                        {sheetsStatus?.serviceAccountEmail}
                       </span>
-                    </>
+                      <button
+                        type="button"
+                        onClick={handleCopyServiceEmail}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9A7209] hover:text-[#111113] shrink-0 cursor-pointer"
+                      >
+                        {copiedEmail ? (
+                          <>
+                            <Check className="w-3 h-3 text-[#15803D]" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-neutral-600 leading-relaxed">
+                      Share your Google Sheet (<strong>Viewer</strong> access) with this service
+                      account email. Scope: <code>spreadsheets.readonly</code>
+                      {envDiag?.serviceAccountSource === 'GOOGLE_SERVICE_ACCOUNT_JSON'
+                        ? ' · Loaded from GOOGLE_SERVICE_ACCOUNT_JSON.'
+                        : envDiag?.serviceAccountSource === 'GOOGLE_SERVICE_ACCOUNT_EMAIL_AND_KEY'
+                        ? ' · Loaded from Email + Private Key.'
+                        : '.'}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-neutral-600 leading-relaxed">
+                  Add <code>GOOGLE_SERVICE_ACCOUNT_JSON</code> (or{' '}
+                  <code>GOOGLE_SERVICE_ACCOUNT_EMAIL</code> and{' '}
+                  <code>GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY</code>) in Vercel Environment Variables,
+                  then share your Google Sheet with the service account email as a Viewer.
+                </p>
+              )}
+            </div>
+
+            {/* Step 2: Workbook URL / ID & Controls */}
+            <div className="lg:col-span-7 space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sheets-url-input"
+                  className="text-xs font-semibold text-[#111113] flex items-center gap-1.5"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-[#9A7209]" />
+                  2. Google Sheets Workbook URL or Spreadsheet ID
+                </label>
+                <input
+                  id="sheets-url-input"
+                  type="text"
+                  value={sheetsConfig.spreadsheetInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSheetsConfig((prev) => ({
+                      ...prev,
+                      spreadsheetInput: val,
+                      spreadsheetId: parseSpreadsheetId(val) || '',
+                    }));
+                  }}
+                  placeholder="https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit"
+                  disabled={!configLoaded}
+                  className="w-full px-3.5 py-2.5 text-xs font-mono-tabular bg-[#F7F6F2] border border-neutral-300 rounded-md text-[#111113] focus:outline-none focus:border-[#111113]"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
+                  <span>
+                    {parsedSpreadsheetId
+                      ? `Parsed Spreadsheet ID: ${parsedSpreadsheetId}`
+                      : 'Paste the full Google Sheets URL or the Spreadsheet ID'}
+                  </span>
+                  {sheetsConfig.spreadsheetTitle && (
+                    <span className="font-semibold text-[#111113]">
+                      Workbook: {sheetsConfig.spreadsheetTitle}
+                    </span>
                   )}
                 </div>
               </div>
 
-              <div className="shrink-0 flex flex-col items-start md:items-end gap-2">
-                {ownerUser ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-[#B91C1C] font-medium">
-                      Signed in as {ownerUser.email} (not an authorized owner)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleOwnerSignOut}
-                      disabled={authLoading}
-                      className="px-3 py-1.5 text-xs font-medium bg-white border border-neutral-300 rounded hover:bg-neutral-50 cursor-pointer"
-                    >
-                      Sign Out
-                    </button>
-                  </div>
-                ) : (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleTestConnection}
+                  disabled={testingConn || !serviceAccountConfigured || !parsedSpreadsheetId}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 text-[#111113] rounded-md hover:bg-neutral-50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {testingConn ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#9A7209]" />
+                  )}
+                  Test Connection
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveConfig}
+                  disabled={savingConfig || !configLoaded}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 text-[#111113] rounded-md hover:bg-neutral-50 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {savingConfig ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5 text-neutral-700" />
+                  )}
+                  Save Configuration
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSyncWorkbook(false)}
+                  disabled={syncingSheets || !serviceAccountConfigured || !parsedSpreadsheetId}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111113] text-white rounded-md hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {syncingSheets ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E2BE4E]" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5 text-[#E2BE4E]" />
+                  )}
+                  Sync Now
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSyncWorkbook(true)}
+                  disabled={syncingSheets || !serviceAccountConfigured || !parsedSpreadsheetId}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#C9A227] text-[#111113] rounded-md hover:bg-[#b8921f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingSheets ? 'animate-spin' : ''}`} />
+                  Refresh Data
+                </button>
+
+                {stagedSync && (
                   <button
                     type="button"
-                    onClick={handleOwnerSignIn}
-                    disabled={authLoading}
-                    className="inline-flex items-center gap-2.5 px-4 py-2 bg-[#111113] text-white text-xs font-semibold rounded-md hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
+                    onClick={handleConfirmActivateLive}
+                    disabled={
+                      activatingLive ||
+                      stagedSync.validation.errorCount > 0 ||
+                      stagedSync.reconciliation.missingRequiredMappings.length > 0
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#15803D] text-white rounded-md hover:bg-[#166534] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {authLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E2BE4E]" />
-                    ) : (
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#E2BE4E]" />
-                    )}
-                    Sign In as GoSolid Owner
+                    {activatingLive && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Activate Live Data
                   </button>
                 )}
               </div>
-            </div>
-          )}
 
-          {sheetsError && !isAdmin && (
-            <div className="border border-[#B91C1C]/30 bg-[#B91C1C]/5 text-[#B91C1C] rounded-md p-3.5 text-xs flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="leading-relaxed">{sheetsError}</div>
-            </div>
-          )}
-
-          {sheetsStatusMsg && !isAdmin && (
-            <div className="border border-[#15803D]/30 bg-[#15803D]/5 text-[#15803D] rounded-md p-3.5 text-xs flex items-start gap-2.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="leading-relaxed">{sheetsStatusMsg}</div>
-            </div>
-          )}
-
-          {isAdmin && (
-            <>
-              {/* Owner Session Bar + Server Persistence / Env Diagnostics */}
-              <div className="bg-[#F7F6F2] border border-neutral-200 rounded-md p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs space-y-0.5">
-                  <div className="font-semibold text-[#111113] flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                    Owner Management Session Active ({sheetsStatus?.adminEmail || ownerUser?.email})
-                  </div>
-                  <div className="text-[11px] text-neutral-600">
-                    Storage Backend:{' '}
-                    <span className="font-mono-tabular font-semibold text-[#111113]">
-                      {envDiag?.upstashConfigured
-                        ? 'Upstash Redis (Encrypted Server Persistence Ready)'
-                        : 'Unconfigured — Upstash Redis Required for Production Persistence'}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleOwnerSignOut}
-                  disabled={authLoading}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-neutral-300 text-neutral-800 rounded hover:bg-neutral-50 cursor-pointer disabled:opacity-50"
-                >
-                  <LogOut className="w-3 h-3" />
-                  Sign Out Owner
-                </button>
-              </div>
-
-              {envDiag && envDiag.missingEnvVars.length > 0 && (
-                <div className="border border-[#9A7209]/40 bg-[#C9A227]/10 text-[#111113] rounded-md p-4 text-xs space-y-1.5">
-                  <div className="font-semibold flex items-center gap-1.5 text-[#9A7209]">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    Missing Server / Vercel Environment Variables ({envDiag.missingEnvVars.length})
-                  </div>
-                  <p className="text-neutral-700 leading-relaxed">
-                    Persistent Google Sheets authorization requires these server-side Vercel
-                    environment variables (never prefix these with <code>VITE_</code>):
-                  </p>
-                  <div className="flex flex-wrap gap-1.5 pt-1 font-mono-tabular text-[11px]">
-                    {envDiag.missingEnvVars.map((envName) => (
-                      <span
-                        key={envName}
-                        className="px-2 py-0.5 bg-white border border-neutral-300 rounded text-[#B91C1C] font-semibold"
-                      >
-                        {envName}
-                      </span>
-                    ))}
-                  </div>
+              {connectionTestedAt && (
+                <div className="text-[11px] font-mono-tabular text-neutral-500">
+                  Last connection test: {connectionTestedAt}
+                  {sheetsConfig.updatedAt ? ` · Saved config: ${sheetsConfig.updatedAt}` : ''}
                 </div>
               )}
+            </div>
+          </div>
 
-              {sheetsStatus?.storageError && (
-                <div className="border border-[#B91C1C]/30 bg-[#B91C1C]/5 text-[#B91C1C] rounded-md p-3.5 text-xs">
-                  Persistent Storage Error: {sheetsStatus.storageError}
-                </div>
-              )}
-
-              {/* Step 1: One-Time Google OAuth + Step 2: Workbook URL/ID */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                <div className="lg:col-span-5 bg-[#F7F6F2] border border-neutral-200 rounded-md p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-[#111113] flex items-center gap-1.5">
-                      <KeyRound className="w-3.5 h-3.5 text-[#9A7209]" />
-                      1. Business Google Account (One-Time)
-                    </div>
-                    <span
-                      className={`text-[11px] font-semibold ${
-                        googleConnected
-                          ? 'text-[#15803D]'
-                          : needsReauth
-                          ? 'text-[#B91C1C]'
-                          : 'text-neutral-500'
-                      }`}
-                    >
-                      {googleConnected
-                        ? 'Connected (Persistent)'
-                        : needsReauth
-                        ? 'Re-Authorization Required'
-                        : 'Authorization Required'}
-                    </span>
-                  </div>
-
-                  {googleConnected ? (
-                    <div className="space-y-2.5">
-                      <div className="bg-white border border-[#15803D]/30 rounded p-3 text-xs space-y-1">
-                        <div className="font-semibold text-[#111113]">
-                          Persistent Read-Only Connection Active
-                        </div>
-                        <div className="text-neutral-700 font-mono-tabular">
-                          {sheetsStatus?.authorizedGoogleEmail || 'Authorized Business Account'}
-                        </div>
-                        <div className="text-[11px] text-neutral-500">
-                          Scope: <code>spreadsheets.readonly</code> · Encrypted refresh token stored
-                          in Upstash Redis{sheetsStatus?.connectedAt ? ` (${sheetsStatus.connectedAt})` : ''}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleDisconnectGoogleSheets}
-                          disabled={oauthStarting}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-[#B91C1C] bg-white border border-[#B91C1C]/30 rounded hover:bg-[#B91C1C]/5 cursor-pointer disabled:opacity-50"
-                        >
-                          <LogOut className="w-3 h-3" />
-                          Disconnect Google Sheets
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <p className="text-xs text-neutral-600 leading-relaxed">
-                        {needsReauth
-                          ? sheetsStatus?.oauthLastError ||
-                            'Google revoked or expired the previous refresh token. Authorize once to restore persistent sync.'
-                          : 'Authorize your GoSolid Google account once via server-side OAuth. The encrypted refresh token is saved in Upstash Redis so you and public viewers stay connected across refreshes and restarts.'}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={handleAuthorizeGoogleSheetsOnce}
-                        disabled={
-                          oauthStarting ||
-                          !envDiag?.upstashConfigured ||
-                          !envDiag?.googleOAuthConfigured ||
-                          !envDiag?.encryptionKeyConfigured
-                        }
-                        aria-label="Authorize Business Google Account"
-                        className="inline-flex items-center gap-3 h-10 px-3.5 bg-white border border-[#747775] rounded-[4px] text-[#1F1F1F] text-sm font-medium hover:bg-neutral-50 hover:shadow-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        {oauthStarting ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-[#1F1F1F]" />
-                        ) : (
-                          <svg
-                            width="18"
-                            height="18"
-                            viewBox="0 0 48 48"
-                            aria-hidden="true"
-                            className="shrink-0"
-                          >
-                            <path
-                              fill="#EA4335"
-                              d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                            />
-                            <path
-                              fill="#4285F4"
-                              d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                            />
-                            <path
-                              fill="#FBBC05"
-                              d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                            />
-                            <path
-                              fill="#34A853"
-                              d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                            />
-                          </svg>
-                        )}
-                        <span>
-                          {needsReauth
-                            ? 'Re-Authorize Business Google Account'
-                            : 'Authorize Google Sheets (One-Time)'}
-                        </span>
-                      </button>
-
-                      {pendingOAuthUrl && (
-                        <div className="pt-1 flex flex-wrap items-center gap-2">
-                          <a
-                            href={pendingOAuthUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#111113] text-white rounded hover:bg-neutral-800"
-                          >
-                            Continue to Google Consent &rarr;
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => void refreshServerStatus()}
-                            className="px-2.5 py-1.5 text-xs font-medium bg-white border border-neutral-300 rounded hover:bg-neutral-50 cursor-pointer"
-                          >
-                            Refresh Status
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Step 2: Workbook URL / ID & Controls */}
-                <div className="lg:col-span-7 space-y-4">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="sheets-url-input"
-                      className="text-xs font-semibold text-[#111113] flex items-center gap-1.5"
-                    >
-                      <Link2 className="w-3.5 h-3.5 text-[#9A7209]" />
-                      2. Google Sheets Workbook URL or Spreadsheet ID
-                    </label>
-                    <input
-                      id="sheets-url-input"
-                      type="text"
-                      value={sheetsConfig.spreadsheetInput}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSheetsConfig((prev) => ({
-                          ...prev,
-                          spreadsheetInput: val,
-                          spreadsheetId: parseSpreadsheetId(val) || '',
-                        }));
-                      }}
-                      placeholder="https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit"
-                      disabled={!configLoaded}
-                      className="w-full px-3.5 py-2.5 text-xs font-mono-tabular bg-[#F7F6F2] border border-neutral-300 rounded-md text-[#111113] focus:outline-none focus:border-[#111113]"
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
-                      <span>
-                        {parsedSpreadsheetId
-                          ? `Parsed Spreadsheet ID: ${parsedSpreadsheetId}`
-                          : 'Paste the full Google Sheets URL or the Spreadsheet ID'}
-                      </span>
-                      {sheetsConfig.spreadsheetTitle && (
-                        <span className="font-semibold text-[#111113]">
-                          Workbook: {sheetsConfig.spreadsheetTitle}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={handleTestConnection}
-                      disabled={testingConn || !googleConnected || !parsedSpreadsheetId}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 text-[#111113] rounded-md hover:bg-neutral-50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {testingConn ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#9A7209]" />
-                      )}
-                      Test Connection
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={handleSaveConfig}
-                      disabled={savingConfig || !configLoaded}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-white border border-neutral-300 text-[#111113] rounded-md hover:bg-neutral-50 transition-colors cursor-pointer disabled:opacity-50"
-                    >
-                      {savingConfig ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Save className="w-3.5 h-3.5 text-neutral-700" />
-                      )}
-                      Save Configuration
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSyncWorkbook(false)}
-                      disabled={syncingSheets || !googleConnected || !parsedSpreadsheetId}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#111113] text-white rounded-md hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {syncingSheets ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E2BE4E]" />
-                      ) : (
-                        <Cloud className="w-3.5 h-3.5 text-[#E2BE4E]" />
-                      )}
-                      Sync Now
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSyncWorkbook(true)}
-                      disabled={syncingSheets || !googleConnected || !parsedSpreadsheetId}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#C9A227] text-[#111113] rounded-md hover:bg-[#b8921f] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncingSheets ? 'animate-spin' : ''}`} />
-                      Refresh Data
-                    </button>
-                  </div>
-
-                  {connectionTestedAt && (
-                    <div className="text-[11px] font-mono-tabular text-neutral-500">
-                      Last connection test: {connectionTestedAt}
-                      {sheetsConfig.updatedAt ? ` · Saved config: ${sheetsConfig.updatedAt}` : ''}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-          {isAdmin && sheetsError && (
+          {sheetsError && (
             <div className="border border-[#B91C1C]/30 bg-[#B91C1C]/5 text-[#B91C1C] rounded-md p-3.5 text-xs flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
               <div>
@@ -1156,7 +884,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
           )}
 
-          {isAdmin && sheetsStatusMsg && (
+          {sheetsStatusMsg && (
             <div className="border border-[#15803D]/30 bg-[#15803D]/5 text-[#15803D] rounded-md p-3.5 text-xs flex items-start gap-2.5">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <div className="leading-relaxed">{sheetsStatusMsg}</div>
@@ -1641,8 +1369,6 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
                 )}
               </div>
             </div>
-          )}
-            </>
           )}
         </div>
       </section>

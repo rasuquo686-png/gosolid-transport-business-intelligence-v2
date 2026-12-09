@@ -1,6 +1,11 @@
-import { requireAdminAccess } from '../../lib/adminAuth.ts';
-import { readJsonBody, sendJson, type ApiRequest, type ApiResponse } from '../../lib/http.ts';
-import { getPersistedSheetsConfig, savePersistedSheetsConfig } from '../../lib/redisStore.ts';
+import {
+  readJsonBody,
+  sendJson,
+  verifySameOriginMutation,
+  type ApiRequest,
+  type ApiResponse,
+} from '../../lib/http.ts';
+import { getSavedSheetsConfig, saveSheetsConfigServer } from '../../lib/sheetsConfigStore.ts';
 import { parseSpreadsheetId } from '../../src/services/sheetsReconciler.ts';
 import type {
   GoogleSheetsColumnMapping,
@@ -11,12 +16,9 @@ import type {
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   const method = (req.method || 'GET').toUpperCase();
 
-  const admin = await requireAdminAccess(req, res);
-  if (!admin) return;
-
   if (method === 'GET') {
     try {
-      const config = await getPersistedSheetsConfig();
+      const config = await getSavedSheetsConfig();
       sendJson(res, 200, { config });
     } catch (err) {
       sendJson(res, 500, {
@@ -27,12 +29,19 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   if (method === 'POST') {
+    const originCheck = verifySameOriginMutation(req);
+    if (!originCheck.ok) {
+      sendJson(res, 403, { error: originCheck.reason || 'Forbidden request origin.' });
+      return;
+    }
+
     try {
       const body = await readJsonBody<Partial<GoogleSheetsSavedConfig>>(req);
       if (!body || typeof body !== 'object') {
         sendJson(res, 400, { error: 'Invalid configuration payload.' });
         return;
       }
+
       const rawId = String(body.spreadsheetInput || body.spreadsheetId || '').trim();
       const parsedId = rawId ? parseSpreadsheetId(rawId) : '';
       if (rawId && !parsedId) {
@@ -43,7 +52,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         return;
       }
 
-      const saved = await savePersistedSheetsConfig({
+      const saved = await saveSheetsConfigServer({
         spreadsheetInput: rawId,
         spreadsheetId: parsedId || '',
         spreadsheetTitle: String(body.spreadsheetTitle || ''),

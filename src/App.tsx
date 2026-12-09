@@ -127,35 +127,12 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [oauthNotice, setOauthNotice] = useState<{
-    type: 'connected' | 'error';
-    message: string;
-  } | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const sectionParam = params.get('section');
-    const oauthParam = params.get('oauth');
-    const msgParam = params.get('message');
-
     if (sectionParam === 'data') {
       setActiveSection('data');
-    }
-    if (oauthParam === 'connected') {
-      setActiveSection('data');
-      setOauthNotice({
-        type: 'connected',
-        message:
-          'Google Sheets read-only access authorized and persisted securely on the server. You will not be asked to sign in again unless access is revoked.',
-      });
-    } else if (oauthParam === 'error') {
-      setActiveSection('data');
-      setOauthNotice({
-        type: 'error',
-        message: msgParam || 'Google Sheets authorization did not complete.',
-      });
-    }
-    if (sectionParam || oauthParam || msgParam) {
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, []);
@@ -209,7 +186,7 @@ export default function App() {
               action: 'Server-Managed Live Load',
               status:
                 validation.errorCount === 0 ? 'Succeeded (Live)' : 'Validation Warning',
-              summary: `Loaded persistent live dataset (${reconciliation.counts.rides} rides, ${reconciliation.counts.expenses} expenses, ${reconciliation.counts.feedback} feedback) automatically via server-side Google OAuth.`,
+              summary: `Loaded live dataset (${reconciliation.counts.rides} rides, ${reconciliation.counts.expenses} expenses, ${reconciliation.counts.feedback} feedback) automatically via server-side Google Service Account.`,
             },
           ]);
         } else {
@@ -753,8 +730,6 @@ export default function App() {
                     metadata={metadata}
                     syncHistory={syncHistory}
                     hasLocalEdits={hasLocalEdits}
-                    oauthNotice={oauthNotice}
-                    onDismissOAuthNotice={() => setOauthNotice(null)}
                     onImportWorkbook={handleImportWorkbook}
                     onResetToDemo={handleResetToDemo}
                     onManualRefresh={handleManualRefresh}

@@ -220,9 +220,7 @@ export interface SyncHistoryEntry {
     | 'Google Sheets Connection Test'
     | 'Google Sheets Config Saved'
     | 'Google Sheets Sync'
-    | 'Server-Managed Live Load'
-    | 'Google OAuth Connected'
-    | 'Google OAuth Disconnected';
+    | 'Server-Managed Live Load';
   status:
     | 'Succeeded (Local)'
     | 'Succeeded (Live)'

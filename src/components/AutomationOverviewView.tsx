@@ -179,8 +179,8 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
                 </td>
                 <td className="py-3 px-6 text-neutral-600">
                   {metadata.isLiveConnected
-                    ? `App runs in ${metadata.dataMode} synced from "${metadata.sourceName}"${metadata.lastSyncedAt ? ` (last synced ${metadata.lastSyncedAt})` : ''}. Google OAuth access tokens remain strictly in memory.`
-                    : `App currently runs in ${metadata.dataMode} using the 72-ride demonstration dataset. No OAuth tokens or secrets are stored in frontend code.`}
+                    ? `App runs in ${metadata.dataMode} synced from "${metadata.sourceName}"${metadata.lastSyncedAt ? ` (last synced ${metadata.lastSyncedAt})` : ''}. Server-side Google Service Account credentials stay strictly in environment variables.`
+                    : `App currently runs in ${metadata.dataMode} using the 72-ride demonstration dataset. No Google Service Account keys or secrets are stored in frontend code.`}
                 </td>
               </tr>
               <tr>

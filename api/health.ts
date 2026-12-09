@@ -12,7 +12,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     status: 'ok',
     service: 'GoSolid Transport BI API',
     timestamp: new Date().toISOString(),
-    persistenceConfigured: diag.upstashConfigured,
-    oauthConfigured: diag.googleOAuthConfigured && diag.encryptionKeyConfigured,
+    serviceAccountConfigured: diag.serviceAccountConfigured,
+    serviceAccountSource: diag.serviceAccountSource,
+    jsonConfigured: diag.jsonConfigured,
+    jsonValid: diag.jsonValid,
+    defaultSpreadsheetConfigured: diag.defaultSpreadsheetConfigured,
+    autoLiveModeEnv: diag.autoLiveModeEnv,
   });
 }

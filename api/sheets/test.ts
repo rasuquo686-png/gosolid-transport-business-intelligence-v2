@@ -1,10 +1,15 @@
-import { requireAdminAccess } from '../../lib/adminAuth.ts';
 import {
   discoverSpreadsheetTabsServer,
-  getFreshGoogleAccessToken,
+  getServiceAccountAccessToken,
   SheetsHttpError,
 } from '../../lib/googleSheetsServer.ts';
-import { readJsonBody, sendJson, type ApiRequest, type ApiResponse } from '../../lib/http.ts';
+import {
+  readJsonBody,
+  sendJson,
+  verifySameOriginMutation,
+  type ApiRequest,
+  type ApiResponse,
+} from '../../lib/http.ts';
 import {
   autoMatchColumnMappings,
   autoMatchTabSelection,
@@ -22,8 +27,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     return;
   }
 
-  const admin = await requireAdminAccess(req, res);
-  if (!admin) return;
+  const originCheck = verifySameOriginMutation(req);
+  if (!originCheck.ok) {
+    sendJson(res, 403, { error: originCheck.reason || 'Forbidden request origin.' });
+    return;
+  }
 
   try {
     const body = await readJsonBody<{
@@ -41,7 +49,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       return;
     }
 
-    const accessToken = await getFreshGoogleAccessToken();
+    const accessToken = await getServiceAccountAccessToken();
     const { spreadsheetTitle, tabs } = await discoverSpreadsheetTabsServer(
       spreadsheetId,
       accessToken
@@ -66,10 +74,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     });
   } catch (err) {
     if (err instanceof SheetsHttpError) {
-      sendJson(res, err.status, {
-        error: err.message,
-        needsReauth: Boolean(err.needsReauth),
-      });
+      sendJson(res, err.status, { error: err.message });
       return;
     }
     sendJson(res, 500, {
