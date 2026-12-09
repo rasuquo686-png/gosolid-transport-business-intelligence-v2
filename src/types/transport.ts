@@ -405,7 +405,7 @@ export interface InsightHistoryEntry {
   periodLabel: string;
 }
 
-export type AutomationReadiness = 'Configured' | 'Tested' | 'Active';
+export type AutomationReadiness = 'Configured' | 'Tested' | 'Published' | 'Active';
 
 export interface AutomationWorkflow {
   id: string;

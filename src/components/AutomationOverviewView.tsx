@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
   FileSpreadsheet,
   Play,
+  Radio,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -23,15 +24,38 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
   automations,
   metadata,
 }) => {
-  const [selectedId, setSelectedId] = useState<string>(automations[0]?.id || '');
+  const effectiveAutomations = useMemo(
+    () =>
+      automations.map((wf) => {
+        if (wf.id !== 'AUTO-04') return wf;
+        if (metadata.isLiveConnected) {
+          return {
+            ...wf,
+            readiness: 'Active' as AutomationReadiness,
+            connectionBoundary:
+              'Server-Side Read-Only Connected — This Web App ← Google Sheets API v4 (Service Account)',
+            executionState: `Active in Live Data Mode (${metadata.sourceName}${
+              metadata.lastSyncedAt ? ` · synced ${metadata.lastSyncedAt}` : ''
+            })`,
+            sampleMessagePreview: `Connected (Read-Only): "${metadata.sourceName}" synced via server-side Google Service Account (spreadsheets.readonly). Live Data Mode is active without writing back to Google Sheets.`,
+          };
+        }
+        return wf;
+      }),
+    [automations, metadata.isLiveConnected, metadata.lastSyncedAt, metadata.sourceName]
+  );
+
+  const [selectedId, setSelectedId] = useState<string>(effectiveAutomations[0]?.id || '');
   const [sandboxRanId, setSandboxRanId] = useState<string | null>(null);
 
   const selectedWorkflow =
-    automations.find((a) => a.id === selectedId) || automations[0] || null;
+    effectiveAutomations.find((a) => a.id === selectedId) || effectiveAutomations[0] || null;
 
-  const configuredCount = automations.filter((a) => a.readiness === 'Configured').length;
-  const testedCount = automations.filter((a) => a.readiness === 'Tested').length;
-  const activeCount = automations.filter((a) => a.readiness === 'Active').length;
+  const configuredCount = effectiveAutomations.filter((a) => a.readiness === 'Configured').length;
+  const testedCount = effectiveAutomations.filter((a) => a.readiness === 'Tested').length;
+  const publishedCount = effectiveAutomations.filter((a) => a.readiness === 'Published').length;
+  const activeCount = effectiveAutomations.filter((a) => a.readiness === 'Active').length;
+  const publishedOrActiveCount = publishedCount + activeCount;
 
   const getReadinessStyle = (readiness: AutomationReadiness) => {
     switch (readiness) {
@@ -40,10 +64,15 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
           text: 'text-[#15803D] font-semibold',
           icon: <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D]" />,
         };
-      case 'Tested':
+      case 'Published':
         return {
           text: 'text-[#9A7209] font-semibold',
-          icon: <Clock className="w-3.5 h-3.5 text-[#9A7209]" />,
+          icon: <Radio className="w-3.5 h-3.5 text-[#9A7209]" />,
+        };
+      case 'Tested':
+        return {
+          text: 'text-neutral-700 font-semibold',
+          icon: <Clock className="w-3.5 h-3.5 text-neutral-600" />,
         };
       case 'Configured':
         return {
@@ -60,20 +89,27 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
         <ShieldAlert className="w-5 h-5 text-[#E2BE4E] shrink-0 mt-0.5" />
         <div className="space-y-1.5">
           <h2 className="font-display text-sm font-semibold text-white">
-            Automation Readiness Notice — No Active Production Automation ({activeCount} Active)
+            Automation Readiness Notice — {publishedCount} Published (n8n, Owner-Tested) ·{' '}
+            {activeCount} Active Read-Only App Sync · 0 Verified Live Customer Sends
           </h2>
           <p className="text-xs text-neutral-300 leading-relaxed max-w-4xl">
-            Workflow classifications below reflect actual current implementation status. The n8n
-            post-ride workflow (<strong>AUTO-01</strong>) has been tested with{' '}
-            <strong>Execute Once</strong> to the owner&apos;s own email address and remains{' '}
-            <strong>unpublished</strong>. Google Forms connects externally to the Google Sheets
-            workbook, while this Google AI Studio application is{' '}
+            Workflow classifications below reflect actual verified status. The external n8n
+            post-ride workflow (<strong>AUTO-01</strong>) is <strong>Published</strong> in n8n and
+            watches the <code>Rides</code> sheet for completed rides, checks that{' '}
+            <code>Follow_Up_Sent</code> is blank, sends a Gmail follow-up, and updates{' '}
+            <code>Follow_Up_Sent</code> to <code>Yes</code>; it was tested using the{' '}
+            <strong>owner&apos;s email</strong>, and{' '}
+            <strong>live customer delivery has not been verified</strong>. Google Forms connects
+            externally to the Google Sheets workbook, while this web application uses a{' '}
+            <strong>server-side, read-only Google Sheets integration (AUTO-04)</strong> that is{' '}
             {metadata.isLiveConnected ? (
               <strong className="text-[#15803D]">
-                CONNECTED to Google Sheets ({metadata.sourceName}) in read-only mode
+                CONNECTED to Google Sheets ({metadata.sourceName}) in read-only Live Data Mode
               </strong>
             ) : (
-              <strong className="text-[#E2BE4E]">NOT directly connected to Google Sheets</strong>
+              <strong className="text-[#E2BE4E]">
+                currently in Demo Mode (not actively synced to Live Data Mode)
+              </strong>
             )}
             .
           </p>
@@ -91,33 +127,43 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
             {configuredCount}
           </div>
           <p className="mt-1.5 text-xs text-neutral-500">
-            Schema and external collection rules defined; not directly synced to this app.
+            {metadata.isLiveConnected
+              ? 'Google Forms collects responses into the external workbook (AUTO-02).'
+              : 'External form collection (AUTO-02) and read-only Sheets connector ready in Demo Mode (AUTO-04).'}
           </p>
         </div>
 
         <div className="bg-white border border-neutral-200/90 rounded-lg p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-neutral-500">Tested (Unpublished / Local)</span>
-            <Clock className="w-4 h-4 text-[#9A7209]" />
+            <span className="text-xs font-medium text-neutral-500">Tested (Local Reporting)</span>
+            <Clock className="w-4 h-4 text-neutral-600" />
           </div>
-          <div className="mt-2 font-display text-3xl font-bold text-[#9A7209] tabular-nums">
+          <div className="mt-2 font-display text-3xl font-bold text-[#111113] tabular-nums">
             {testedCount}
           </div>
           <p className="mt-1.5 text-xs text-neutral-500">
-            Includes n8n AUTO-01 tested to owner email (unpublished) and local PDF/TXT report export.
+            Local PDF and TXT executive brief generation tested in-browser (AUTO-03); no automated email dispatch.
           </p>
         </div>
 
         <div className="bg-white border border-neutral-200/90 rounded-lg p-5">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-neutral-500">Active (Live Production)</span>
-            <CheckCircle2 className="w-4 h-4 text-neutral-400" />
+            <span className="text-xs font-medium text-neutral-500">
+              Published / Active Workflows
+            </span>
+            <Radio
+              className={`w-4 h-4 ${
+                activeCount > 0 ? 'text-[#15803D]' : 'text-[#9A7209]'
+              }`}
+            />
           </div>
-          <div className="mt-2 font-display text-3xl font-bold text-neutral-700 tabular-nums">
-            {activeCount}
+          <div className="mt-2 font-display text-3xl font-bold text-[#9A7209] tabular-nums">
+            {publishedOrActiveCount}
           </div>
           <p className="mt-1.5 text-xs text-neutral-500">
-            No live customer messaging, SMS, or production Google Sheets sync is running.
+            {publishedCount} Published in n8n (AUTO-01; owner-email tested, live customer delivery
+            unverified) · {activeCount} Active read-only Sheets sync (AUTO-04) · 0 verified live
+            customer sends.
           </p>
         </div>
       </section>
@@ -129,7 +175,7 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
             Current System Connection Boundaries
           </h3>
           <p className="text-xs text-neutral-500 mt-0.5">
-            Explicit separation between external Google Workspace tools and this demonstration app
+            Explicit separation between external n8n/Google Workspace tools and this read-only BI app
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -147,16 +193,18 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
                   Google Sheets ↔ Separate n8n Workflow (AUTO-01)
                 </td>
                 <td className="py-3 px-4 font-semibold text-[#9A7209]">
-                  Tested · Unpublished
+                  Published (Owner-Tested)
                 </td>
                 <td className="py-3 px-6 text-neutral-600">
-                  Watches Rides.Ride_Status, checks Completed + blank Follow_Up_Sent, sends Gmail to
-                  owner test inbox (Execute Once enabled), updates Follow_Up_Sent = Yes.
+                  Published in n8n: watches the <code>Rides</code> sheet for completed rides, checks
+                  that <code>Follow_Up_Sent</code> is blank, sends a Gmail follow-up, and updates{' '}
+                  <code>Follow_Up_Sent</code> to <code>Yes</code>. Tested using the owner&apos;s
+                  email; live customer delivery has not been verified.
                 </td>
               </tr>
               <tr>
                 <td className="py-3 px-6 font-medium text-neutral-900">
-                  Google Forms ↔ External Google Sheets Workbook
+                  Google Forms → External Google Sheets Workbook (AUTO-02)
                 </td>
                 <td className="py-3 px-4 font-semibold text-neutral-700">
                   Connected Externally
@@ -168,31 +216,34 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
               </tr>
               <tr>
                 <td className="py-3 px-6 font-medium text-neutral-900">
-                  Google Sheets ↔ This Google AI Studio App (AUTO-04)
+                  Google Sheets → This Web App (AUTO-04, Server-Side Read-Only)
                 </td>
                 <td
                   className={`py-3 px-4 font-semibold ${
                     metadata.isLiveConnected ? 'text-[#15803D]' : 'text-[#B91C1C]'
                   }`}
                 >
-                  {metadata.externalWorkbookReference.connectionStatus}
+                  {metadata.externalWorkbookReference.connectionStatus} (Read-Only)
                 </td>
                 <td className="py-3 px-6 text-neutral-600">
                   {metadata.isLiveConnected
-                    ? `App runs in ${metadata.dataMode} synced from "${metadata.sourceName}"${metadata.lastSyncedAt ? ` (last synced ${metadata.lastSyncedAt})` : ''}. Server-side Google Service Account credentials stay strictly in environment variables.`
-                    : `App currently runs in ${metadata.dataMode} using the 72-ride demonstration dataset. No Google Service Account keys or secrets are stored in frontend code.`}
+                    ? `App runs in ${metadata.dataMode} reading from "${metadata.sourceName}"${
+                        metadata.lastSyncedAt ? ` (last synced ${metadata.lastSyncedAt})` : ''
+                      } via server-side Service Account (spreadsheets.readonly). Never writes back to Google Sheets.`
+                    : `App currently runs in ${metadata.dataMode} using the 72-ride demonstration dataset. Server-side integration is strictly read-only (spreadsheets.readonly); no secrets are stored in frontend code.`}
                 </td>
               </tr>
               <tr>
                 <td className="py-3 px-6 font-medium text-neutral-900">
-                  Production Customer Messaging / SMS / Auto-Reporting
+                  Verified Live Customer Messaging / SMS / Auto-Reporting
                 </td>
                 <td className="py-3 px-4 font-semibold text-neutral-700">
-                  0 Active Workflows
+                  0 Verified Live Customer Sends
                 </td>
                 <td className="py-3 px-6 text-neutral-600">
-                  45-minute delay, SMS delivery, consent gating, and automated monthly emails are
-                  planned future improvements, not active features.
+                  AUTO-01 is published in n8n but was tested using the owner&apos;s email only (live
+                  customer delivery not verified). 45-minute delay, SMS delivery, consent gating,
+                  and automated monthly emails remain unimplemented.
                 </td>
               </tr>
             </tbody>
@@ -203,7 +254,7 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
       {/* Workflow Selector + Inspector Split */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-5 space-y-3">
-          {automations.map((wf) => {
+          {effectiveAutomations.map((wf) => {
             const isSelected = selectedWorkflow?.id === wf.id;
             const style = getReadinessStyle(wf.readiness);
             return (
@@ -228,8 +279,10 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
                   <span
                     className={`inline-flex items-center gap-1 text-xs font-medium ${
                       isSelected
-                        ? wf.readiness === 'Tested'
+                        ? wf.readiness === 'Published'
                           ? 'text-[#E2BE4E]'
+                          : wf.readiness === 'Active'
+                          ? 'text-[#15803D]'
                           : 'text-neutral-200'
                         : style.text
                     }`}
@@ -307,7 +360,7 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
             <div className="space-y-2 pt-3 border-t border-neutral-100">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
                 <ShieldCheck className="w-4 h-4 text-[#9A7209]" />
-                Required Future Production Safeguards (Not Yet Active)
+                Verification Boundaries &amp; Operational Safeguards
               </div>
               <ul className="space-y-1.5 text-xs text-neutral-600 list-disc pl-5">
                 {selectedWorkflow.futureSafeguards.map((sg) => (
@@ -373,7 +426,7 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-4 h-4 text-[#9A7209]" />
             <h3 className="font-display text-base font-semibold text-[#111113]">
-              External Workbook Schema Contract (
+              External Workbook Read-Only Schema Contract (
               {metadata.isLiveConnected ? 'Connected' : 'Not Connected'})
             </h3>
           </div>
@@ -382,7 +435,7 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
               metadata.isLiveConnected ? 'text-[#15803D]' : 'text-[#B91C1C]'
             }`}
           >
-            AUTO-04 Status: {metadata.externalWorkbookReference.connectionStatus}
+            AUTO-04 Status: {metadata.externalWorkbookReference.connectionStatus} (Read-Only)
           </span>
         </div>
         <p className="text-xs text-neutral-600 leading-relaxed">
@@ -395,8 +448,8 @@ export const AutomationOverviewView: React.FC<AutomationOverviewViewProps> = ({
           {metadata.externalWorkbookReference.expectedRecordCounts.feedback} feedback records, plus{' '}
           {metadata.externalWorkbookReference.additionalTabs.join(' & ')}).{' '}
           {metadata.isLiveConnected
-            ? 'Currently active in Live Data Mode via authenticated read-only Google Sheets sync.'
-            : 'Kept strictly separate from the active 72-ride demonstration dataset until connected.'}
+            ? 'Currently active in Live Data Mode via server-side read-only Google Sheets sync (spreadsheets.readonly).'
+            : 'Kept strictly separate from the active 72-ride demonstration dataset until connected in read-only Live Data Mode.'}
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
