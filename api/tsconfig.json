@@ -14,6 +14,8 @@
   "include": [
     "./**/*.ts",
     "../lib/**/*.ts",
+    "../server.ts",
+    "../vite.config.ts",
     "../src/services/sheetsReconciler.ts",
     "../src/types/transport.ts"
   ]
