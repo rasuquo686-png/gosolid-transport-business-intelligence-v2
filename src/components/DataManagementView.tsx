@@ -191,6 +191,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   // Server-side Google Cloud service account status (no credentials in browser)
   const [sheetsStatus, setSheetsStatus] = useState<SheetsConnectionStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState(false);
 
   // Google Sheets configuration & discovery state
@@ -212,19 +213,39 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   const [stagedSync, setStagedSync] = useState<GoogleSheetsSyncResponse | null>(null);
 
   const refreshServerStatus = async () => {
+    setStatusLoading(true);
+    setStatusError(null);
     try {
       const status = await fetchSheetsStatus();
       setSheetsStatus(status);
       const localCfg = loadLocalSavedSheetsConfig();
-      if (status.savedConfig?.spreadsheetId || status.savedConfig?.spreadsheetInput) {
-        setSheetsConfig(status.savedConfig);
+      const serverDefaultId = status.defaultSpreadsheetId || '';
+      const serverCfg = status.savedConfig;
+
+      if (serverCfg?.spreadsheetId || serverCfg?.spreadsheetInput) {
+        setSheetsConfig(serverCfg);
       } else if (localCfg?.spreadsheetId || localCfg?.spreadsheetInput) {
         setSheetsConfig(localCfg);
-      } else if (status.savedConfig) {
-        setSheetsConfig(status.savedConfig);
+      } else if (serverCfg) {
+        setSheetsConfig({
+          ...serverCfg,
+          spreadsheetInput: serverCfg.spreadsheetInput || serverDefaultId,
+          spreadsheetId: serverCfg.spreadsheetId || serverDefaultId,
+        });
+      } else if (serverDefaultId) {
+        setSheetsConfig((prev) => ({
+          ...prev,
+          spreadsheetInput: prev.spreadsheetInput || serverDefaultId,
+          spreadsheetId: prev.spreadsheetId || serverDefaultId,
+        }));
       }
       setConfigLoaded(true);
-    } catch {
+    } catch (err) {
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to check server-side Google Sheets configuration status.'
+      );
       setConfigLoaded(true);
     } finally {
       setStatusLoading(false);
@@ -248,8 +269,14 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
   );
 
   const parsedSpreadsheetId = useMemo(
-    () => parseSpreadsheetId(sheetsConfig.spreadsheetInput || sheetsConfig.spreadsheetId),
-    [sheetsConfig.spreadsheetInput, sheetsConfig.spreadsheetId]
+    () =>
+      parseSpreadsheetId(
+        sheetsConfig.spreadsheetInput ||
+          sheetsConfig.spreadsheetId ||
+          sheetsStatus?.defaultSpreadsheetId ||
+          ''
+      ),
+    [sheetsConfig.spreadsheetInput, sheetsConfig.spreadsheetId, sheetsStatus?.defaultSpreadsheetId]
   );
 
   const stagedZeroFareRides = useMemo(() => {
@@ -630,7 +657,9 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
           <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular">
             <span
               className={`font-semibold ${
-                metadata.isLiveConnected
+                statusError
+                  ? 'text-[#B91C1C]'
+                  : metadata.isLiveConnected
                   ? 'text-[#15803D]'
                   : serviceAccountConfigured
                   ? 'text-[#E2BE4E]'
@@ -639,6 +668,8 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             >
               {statusLoading
                 ? 'Status: Checking...'
+                : statusError
+                ? 'Status: Unable to Reach Server Status'
                 : metadata.isLiveConnected
                 ? 'Status: Live Mode Active'
                 : serviceAccountConfigured
@@ -648,11 +679,42 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             {metadata.lastSyncedAt && (
               <span className="text-neutral-400">· Last sync: {metadata.lastSyncedAt}</span>
             )}
+            <button
+              type="button"
+              onClick={() => void refreshServerStatus()}
+              disabled={statusLoading}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-neutral-700 text-[11px] font-sans font-semibold text-neutral-200 hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${statusLoading ? 'animate-spin' : ''}`} />
+              Re-check Status
+            </button>
           </div>
         </div>
 
         <div className="p-6 space-y-6">
-          {envDiag && envDiag.jsonConfigured && !envDiag.jsonValid && envDiag.jsonError && (
+          {statusError && (
+            <div className="border border-[#B91C1C]/40 bg-[#B91C1C]/5 text-[#111113] rounded-md p-4 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="font-semibold flex items-center gap-1.5 text-[#B91C1C]">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  Server Status Check Failed
+                </div>
+                <p className="text-neutral-700 leading-relaxed">
+                  {statusError}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshServerStatus()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#111113] text-white font-semibold hover:bg-neutral-800 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Status Check
+              </button>
+            </div>
+          )}
+
+          {!serviceAccountConfigured && envDiag && envDiag.jsonConfigured && !envDiag.jsonValid && envDiag.jsonError && (
             <div className="border border-[#B91C1C]/40 bg-[#B91C1C]/5 text-[#111113] rounded-md p-4 text-xs space-y-1.5">
               <div className="font-semibold flex items-center gap-1.5 text-[#B91C1C]">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -662,7 +724,7 @@ export const DataManagementView: React.FC<DataManagementViewProps> = ({
             </div>
           )}
 
-          {envDiag && envDiag.missingEnvVars.length > 0 && (
+          {!serviceAccountConfigured && envDiag && envDiag.missingEnvVars.length > 0 && (
             <div className="border border-[#9A7209]/40 bg-[#C9A227]/10 text-[#111113] rounded-md p-4 text-xs space-y-1.5">
               <div className="font-semibold flex items-center gap-1.5 text-[#9A7209]">
                 <ShieldAlert className="w-4 h-4 shrink-0" />

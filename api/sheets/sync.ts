@@ -6,6 +6,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http.ts';
+import { getDefaultSpreadsheetId } from '../../lib/serverEnv.ts';
 import {
   getSavedSheetsConfig,
   getServerLiveState,
@@ -40,7 +41,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     const savedCfg = await getSavedSheetsConfig().catch(() => null);
     const syncResult = await syncSpreadsheetServer({
       spreadsheetInput: String(
-        body?.spreadsheetInput || savedCfg?.spreadsheetInput || savedCfg?.spreadsheetId || ''
+        body?.spreadsheetInput ||
+          savedCfg?.spreadsheetInput ||
+          savedCfg?.spreadsheetId ||
+          getDefaultSpreadsheetId() ||
+          ''
       ),
       selectedTabs: body?.selectedTabs || savedCfg?.selectedTabs,
       columnMappings: body?.columnMappings || savedCfg?.columnMappings,

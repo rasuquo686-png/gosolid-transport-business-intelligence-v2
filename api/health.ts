@@ -14,9 +14,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     timestamp: new Date().toISOString(),
     serviceAccountConfigured: diag.serviceAccountConfigured,
     serviceAccountSource: diag.serviceAccountSource,
+    serviceAccountEmail: diag.serviceAccountEmail,
     jsonConfigured: diag.jsonConfigured,
     jsonValid: diag.jsonValid,
+    jsonError: diag.jsonError,
     defaultSpreadsheetConfigured: diag.defaultSpreadsheetConfigured,
+    defaultSpreadsheetId: diag.defaultSpreadsheetId,
     autoLiveModeEnv: diag.autoLiveModeEnv,
+    missingEnvVars: diag.missingEnvVars,
+    envDiagnostics: diag,
   });
 }

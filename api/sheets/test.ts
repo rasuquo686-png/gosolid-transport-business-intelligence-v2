@@ -10,6 +10,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http.ts';
+import { getDefaultSpreadsheetId } from '../../lib/serverEnv.ts';
 import {
   autoMatchColumnMappings,
   autoMatchTabSelection,
@@ -40,7 +41,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       columnMappings?: GoogleSheetsColumnMapping;
     }>(req);
 
-    const spreadsheetId = parseSpreadsheetId(String(body?.spreadsheetInput || ''));
+    const spreadsheetId = parseSpreadsheetId(
+      String(body?.spreadsheetInput || getDefaultSpreadsheetId() || '')
+    );
     if (!spreadsheetId) {
       sendJson(res, 400, {
         error:

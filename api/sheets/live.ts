@@ -7,6 +7,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from '../../lib/http.ts';
+import { getDefaultSpreadsheetId } from '../../lib/serverEnv.ts';
 import {
   getSavedSheetsConfig,
   getServerLiveState,
@@ -50,7 +51,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       if (shouldRefresh) {
         try {
           const cfg = await getSavedSheetsConfig();
-          const targetId = cfg.spreadsheetId || cfg.spreadsheetInput || liveState.spreadsheetId || '';
+          const targetId =
+            cfg.spreadsheetId ||
+            cfg.spreadsheetInput ||
+            liveState.spreadsheetId ||
+            getDefaultSpreadsheetId() ||
+            '';
           if (targetId) {
             const freshSync = await syncSpreadsheetServer({
               spreadsheetInput: targetId,
@@ -148,7 +154,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
       const savedCfg = await getSavedSheetsConfig().catch(() => null);
       const spreadsheetInput = String(
-        body.spreadsheetInput || savedCfg?.spreadsheetInput || savedCfg?.spreadsheetId || ''
+        body.spreadsheetInput ||
+          savedCfg?.spreadsheetInput ||
+          savedCfg?.spreadsheetId ||
+          getDefaultSpreadsheetId() ||
+          ''
       );
       const selectedTabs = body.selectedTabs || savedCfg?.selectedTabs;
       const columnMappings = body.columnMappings || savedCfg?.columnMappings;

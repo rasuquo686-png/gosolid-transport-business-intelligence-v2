@@ -5,6 +5,7 @@ import type {
   GoogleSheetsSyncResponse,
   GoogleSheetsTabSelection,
 } from '../types/transport';
+import { createDefaultSheetsConfig } from './sheetsReconciler';
 
 const LOCAL_CONFIG_STORAGE_KEY = 'gosolid_sheets_nonsecret_config_v1';
 
@@ -106,17 +107,117 @@ export interface SheetsConnectionStatus {
 }
 
 export async function fetchSheetsStatus(): Promise<SheetsConnectionStatus> {
-  const res = await fetch('/api/sheets/status', {
-    method: 'GET',
-    headers: buildHeaders(),
+  const cacheBust = `_ts=${Date.now()}`;
+  const noCacheHeaders = buildHeaders({
+    'Cache-Control': 'no-cache, no-store',
+    Pragma: 'no-cache',
   });
-  return parseJsonResponse<SheetsConnectionStatus>(res);
+
+  let statusErr: unknown = null;
+  try {
+    const res = await fetch(`/api/sheets/status?${cacheBust}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: noCacheHeaders,
+    });
+    const payload = await parseJsonResponse<SheetsConnectionStatus>(res);
+    if (typeof payload.serviceAccountConfigured === 'boolean' && payload.envDiagnostics) {
+      return payload;
+    }
+    statusErr = new SheetsApiError(res.status, 'Server status response was incomplete.');
+  } catch (err) {
+    statusErr = err;
+  }
+
+  // Fallback to /api/health so a failing /api/sheets/status route never falsely reports env vars as missing
+  try {
+    const healthRes = await fetch(`/api/health?${cacheBust}`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: noCacheHeaders,
+    });
+    const health = await parseJsonResponse<{
+      serviceAccountConfigured?: boolean;
+      serviceAccountSource?:
+        | 'GOOGLE_SERVICE_ACCOUNT_JSON'
+        | 'GOOGLE_SERVICE_ACCOUNT_EMAIL_AND_KEY'
+        | 'none';
+      serviceAccountEmail?: string | null;
+      jsonConfigured?: boolean;
+      jsonValid?: boolean;
+      jsonError?: string | null;
+      defaultSpreadsheetConfigured?: boolean;
+      defaultSpreadsheetId?: string | null;
+      autoLiveModeEnv?: boolean;
+      missingEnvVars?: string[];
+      envDiagnostics?: ServerEnvDiagnostics;
+    }>(healthRes);
+
+    if (typeof health.serviceAccountConfigured === 'boolean') {
+      const envDiagnostics: ServerEnvDiagnostics = health.envDiagnostics || {
+        isVercel: false,
+        serviceAccountConfigured: Boolean(health.serviceAccountConfigured),
+        serviceAccountSource: health.serviceAccountSource || 'none',
+        serviceAccountEmail: health.serviceAccountEmail || null,
+        jsonConfigured: Boolean(health.jsonConfigured),
+        jsonValid: Boolean(health.jsonValid),
+        jsonError: health.jsonError || null,
+        defaultSpreadsheetConfigured: Boolean(health.defaultSpreadsheetConfigured),
+        defaultSpreadsheetId: health.defaultSpreadsheetId || null,
+        autoLiveModeEnv: Boolean(health.autoLiveModeEnv),
+        missingEnvVars: Array.isArray(health.missingEnvVars) ? health.missingEnvVars : [],
+      };
+      const localCfg = loadLocalSavedSheetsConfig();
+      const defaultId = envDiagnostics.defaultSpreadsheetId || '';
+      const baseDefaults = createDefaultSheetsConfig();
+      const savedConfig: GoogleSheetsSavedConfig = localCfg
+        ? {
+            ...localCfg,
+            spreadsheetInput: localCfg.spreadsheetInput || defaultId,
+            spreadsheetId: localCfg.spreadsheetId || defaultId,
+          }
+        : {
+            ...baseDefaults,
+            spreadsheetInput: defaultId,
+            spreadsheetId: defaultId,
+          };
+      return {
+        serviceAccountConfigured: envDiagnostics.serviceAccountConfigured,
+        serviceAccountSource: envDiagnostics.serviceAccountSource,
+        serviceAccountEmail: envDiagnostics.serviceAccountEmail,
+        jsonConfigured: envDiagnostics.jsonConfigured,
+        jsonValid: envDiagnostics.jsonValid,
+        jsonError: envDiagnostics.jsonError,
+        defaultSpreadsheetConfigured: envDiagnostics.defaultSpreadsheetConfigured,
+        defaultSpreadsheetId: envDiagnostics.defaultSpreadsheetId,
+        autoLiveModeEnv: envDiagnostics.autoLiveModeEnv,
+        liveModeActive: Boolean(
+          envDiagnostics.autoLiveModeEnv && envDiagnostics.defaultSpreadsheetId
+        ),
+        spreadsheetTitle: savedConfig.spreadsheetTitle || null,
+        lastSyncedAt: null,
+        envDiagnostics,
+        savedConfig,
+      };
+    }
+  } catch {
+    // Throw the original /api/sheets/status error below
+  }
+
+  if (statusErr instanceof Error) {
+    throw statusErr;
+  }
+  throw new SheetsApiError(500, 'Unable to read Google Sheets server status.');
 }
 
 export async function fetchSavedSheetsConfig(): Promise<GoogleSheetsSavedConfig> {
-  const res = await fetch('/api/sheets/config', {
+  const res = await fetch(`/api/sheets/config?_ts=${Date.now()}`, {
     method: 'GET',
-    headers: buildHeaders(),
+    cache: 'no-store',
+    headers: buildHeaders({
+      'Cache-Control': 'no-cache, no-store',
+      Pragma: 'no-cache',
+    }),
   });
   const payload = await parseJsonResponse<{ config: GoogleSheetsSavedConfig }>(res);
   return payload.config;
@@ -185,10 +286,16 @@ export interface PublicLiveWorkbookResponse {
 export async function fetchPublicLiveWorkbook(
   forceRefresh = false
 ): Promise<PublicLiveWorkbookResponse> {
-  const url = forceRefresh ? '/api/sheets/live?refresh=1' : '/api/sheets/live';
+  const url = forceRefresh
+    ? `/api/sheets/live?refresh=1&_ts=${Date.now()}`
+    : `/api/sheets/live?_ts=${Date.now()}`;
   const res = await fetch(url, {
     method: 'GET',
-    headers: buildHeaders(),
+    cache: 'no-store',
+    headers: buildHeaders({
+      'Cache-Control': 'no-cache, no-store',
+      Pragma: 'no-cache',
+    }),
   });
   return parseJsonResponse<PublicLiveWorkbookResponse>(res);
 }
